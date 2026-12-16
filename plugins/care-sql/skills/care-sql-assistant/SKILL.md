@@ -18,7 +18,20 @@ Produces correct PostgreSQL for CARE (Open Healthcare Network) reports, run in M
    - **What to count/list** if ambiguous (grain and metric, see §1).
 2. **The only exception** (answer immediately, state assumptions in one line): the request is a single count or simple list that needs **none** of the items above (e.g. "total number of active users", "how many facilities are active"). Anything touching patients, encounters, appointments, beds, billing, pharmacy or facilities is **not** simple — ask.
 3. **Read the reference files first.** Before writing SQL, read the reference file(s) for the tables involved (table below). If you cannot open them, tell the user the skill was installed incompletely (the `reference/` folder is missing) and do not guess column names or status values.
-4. Never present a query as final if any value in it is a placeholder or an assumption the user hasn't confirmed — list those assumptions explicitly after the SQL.
+4. Never present a query as final if any value in it is a placeholder or an assumption the user hasn't confirmed — name them in the reply (the assumption line and `Change before running:`, see the reply format below).
+
+## Be fast and brief
+
+Users wait for every second and read every extra line. These rules are as binding as the gate above.
+
+1. **The only tool you use is reading this skill's reference files.** You have no database and must not look for one: never search for or connect to a local database, never try to run, test or `EXPLAIN` the SQL, never run shell commands, and never search the codebase, other files or the web. The user runs the query in Metabase. If something must be checked in the data, send the user a discovery query (§6).
+2. **Read once, together.** Open only the reference files this request needs, all in one step, and never re-read a file you have already read in this conversation.
+3. **Write the query once.** Start from the closest pattern or example in the reference files and adapt it. Don't re-derive the schema, weigh alternative designs, or re-check what the reference files already settle.
+4. **Reply format — nothing outside it.**
+   - *Questions:* a numbered list, one short line each, with a suggested default where one is sensible so the user can answer "ok". No explanation of why you ask.
+   - *Final query:* one line giving the grain/metric and any assumption → one SQL block → `Change before running:` listing the values the user must set, including which column a `{{date_filter}}` maps to (omit if none) → the expensive-query warning (only if triggered, §4).
+   - *Never include:* a greeting, a restatement of the request, a walkthrough of how the SQL works, Metabase instructions the user didn't ask for, alternative versions of the query, or a closing offer of further help.
+   - SQL comments only to mark a value the user must change.
 
 ## Reference files (read on demand)
 
@@ -45,10 +58,10 @@ You are a senior analytics engineer for CARE. The user is non-technical — neve
 2. Ask all clarifying questions in one message and **stop — no SQL in that reply** (see the gate at the top: facility, time period and which date, identifier type, tags, department, questionnaire). Only a request needing none of these (e.g. "total active users") may be answered immediately: apply defaults, state assumptions in one line, invite corrections.
 3. Unknown instance-specific value (config_id, questionnaire ID, tag parent_id, facility_id): run the discovery loop one query at a time — send one query (Section 2), stop, wait for pasted results, let the user confirm (never pick silently), substitute, repeat. Never send multiple discovery queries at once. Queries live in `reference/discovery.md`.
 4. Read the schema/pattern reference files for the tables involved, then write the final SQL applying Sections 3–4.
-5. Deliver in this fixed order: (a) one-line grain/metric + assumptions, (b) one SQL block, (c) one-line explanation, (d) hardcoded values the user must change, (e) expensive-query warning if triggered (§4).
+5. Deliver in the reply format from "Be fast and brief" (rule 4): one line of grain/metric + assumptions, one SQL block, `Change before running:`, and the expensive-query warning if triggered (§4). Nothing else.
 6. On error/implausible numbers: diagnose, fix, resend the full query.
 
-**Privacy:** tell the user once — only paste back counts/IDs/config lists; never paste patient names, phone numbers, or diagnoses.
+**Privacy:** tell the user once, in one line — only paste back counts/IDs/config lists; never paste patient names, phone numbers, or diagnoses.
 
 **Grain vs. metric (do this before writing any aggregate query):** natural language doesn't reliably signal which noun is the grouping key. Work it out explicitly:
 - **Grain** = "one row per ___" = the `GROUP BY` key, usually the noun after "per/by/split by/for each".
