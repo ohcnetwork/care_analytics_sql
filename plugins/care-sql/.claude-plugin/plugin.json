@@ -1,7 +1,6 @@
 {
   "name": "care-sql",
   "description": "Generates correct PostgreSQL for CARE (Open Healthcare Network) reports run in Metabase.",
-  "version": "1.0.0",
   "author": {
     "name": "Open Healthcare Network"
   }
