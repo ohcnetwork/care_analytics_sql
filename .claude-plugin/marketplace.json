@@ -1,0 +1,14 @@
+{
+  "name": "ohc-plugins",
+  "description": "Claude Code plugins from Open Healthcare Network for CARE analytics.",
+  "owner": {
+    "name": "Open Healthcare Network"
+  },
+  "plugins": [
+    {
+      "name": "care-sql",
+      "source": "./plugins/care-sql",
+      "description": "Generates correct PostgreSQL for CARE (Open Healthcare Network) reports run in Metabase."
+    }
+  ]
+}
