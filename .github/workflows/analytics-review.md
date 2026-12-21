@@ -23,6 +23,9 @@ on:
       pr_number:
         description: "Pull request number to review"
         required: false
+        # Numeric so GitHub rejects anything else at dispatch time: this value is interpolated
+        # into the safe-outputs `target` config below, which the compiler writes into a run script.
+        type: number
   # Review community/fork PRs too. `pull_request_target` runs in base-repo context so the Copilot
   # engine credentials exist for fork PRs; the default role gate would skip external contributors.
   #
@@ -85,6 +88,7 @@ checkout:
 #   /tmp/gh-aw/context/jira-ticket.md  — the requirement (or a NO TICKET FOUND marker)
 #   /tmp/gh-aw/context/lint-report.md  — deterministic sqlglot parse + template findings
 #   /tmp/gh-aw/skills/care-sql-code-review/ — the pinned CARE SQL review skill
+#   /tmp/gh-aw/care-src/care/emr/      — pinned CARE models + resources (status enums)
 # Every one of them is best-effort: a missing secret, an unreachable JIRA, or a broken file must
 # degrade into an explanatory marker the agent can read — never into a failed job.
 steps:
@@ -312,10 +316,39 @@ steps:
       ls /tmp/gh-aw/skills/care-sql-code-review/
 
   # ------------------------------------------------------------------------------------------
+  # CARE model source, pinned. The lenses tell the agent to verify status values and nullability
+  # against `care/emr/models` before asserting them, but in practice it never fetched them through
+  # the GitHub API: the dispatch runs on PRs #21-#46 (2026-12-07) framed every "is entered_in_error
+  # a status here?" as a question, or skipped it outright. On disk, the answer is one grep away.
+  # Status/choice enums live in `care/emr/resources/**` (spec.py, constants.py), not the models,
+  # so both trees are needed (~3 MB sparse). Same pattern as the skill: checked out, then moved
+  # out of the working tree so "the working tree is the base repo" stays true. Bump the SHA
+  # deliberately, e.g. when CARE adds a status value the reviewer should know about.
+  # ------------------------------------------------------------------------------------------
+  - name: Check out CARE models and resources (pinned)
+    uses: actions/checkout@v7
+    with:
+      repository: ohcnetwork/care
+      # develop as of 2026-12-05.
+      ref: e76d620bdccbb0bdaaefc90363e1abf33a3b99a7
+      path: .aw-care-checkout
+      sparse-checkout: |
+        care/emr/models
+        care/emr/resources
+      persist-credentials: false
+  - name: Move the CARE source out of the working tree
+    run: |
+      set -euo pipefail
+      rm -rf /tmp/gh-aw/care-src
+      mv .aw-care-checkout /tmp/gh-aw/care-src
+      ls /tmp/gh-aw/care-src/care/emr/models/ | head -5
+
+  # ------------------------------------------------------------------------------------------
   # Deterministic SQL lint. Downloads the PR's changed query docs AT THE HEAD SHA as plain
   # data (never executed, never placed in the working tree), extracts the ```sql blocks,
   # renders the Metabase templating both ways ({{param}} bound / [[optional]] dropped), and
-  # parses with sqlglot's Postgres dialect. Also checks TEMPLATE.md structure. Findings go to
+  # parses with sqlglot's Postgres dialect, then again with the commented-out Metabase filters
+  # switched on. Also flags malformed/placeholder IDs and checks TEMPLATE.md structure. Findings go to
   # lint-report.md as agent input — parse errors are cheap to catch deterministically and
   # expensive to hallucinate about. This step never fails the job.
   # ------------------------------------------------------------------------------------------
@@ -367,12 +400,22 @@ tools:
   github:
     toolsets: [default]
 safe-outputs:
+  # `target` pins the review outputs to the ONE PR this run is about. The default ("triggering")
+  # reads the PR from the event payload, and a workflow_dispatch payload has none, so manual runs
+  # computed a full review and then silently skipped every comment (runs 47778528294 and the nine
+  # dispatched with it: "Target is \"triggering\" but not running in pull request context").
+  # The expression resolves to the dispatch input, the pull_request_target / review-comment PR,
+  # or the issue_comment PR (the issue number IS the PR number there), in that order. It is
+  # deliberately not "*": "*" would let the agent pick any PR number, and a hostile PR's text
+  # could then steer comments onto other PRs.
   create-pull-request-review-comment:
     max: 8
     side: RIGHT
+    target: ${{ github.event.inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
   submit-pull-request-review:
     max: 1
     allowed-events: [COMMENT]
+    target: ${{ github.event.inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
   reply-to-pull-request-review-comment:
     max: 8
   resolve-pull-request-review-thread:
@@ -407,7 +450,7 @@ layout. To see this PR's own content — including whether a past finding was fi
 **at the head SHA via the GitHub API**. Confusing the two is what produces a false "this was
 fixed": you read the old file and saw the old code.
 
-**Your prepared context.** Deterministic pre-steps already ran and left four inputs for you.
+**Your prepared context.** Deterministic pre-steps already ran and left five inputs for you.
 Read the first three **before** reviewing anything:
 
 - `/tmp/gh-aw/context/run-context.md` — **which PR you are reviewing**: the PR number, head ref,
@@ -417,11 +460,15 @@ Read the first three **before** reviewing anything:
   file reflects it).
 - `/tmp/gh-aw/context/jira-ticket.md` — the JIRA requirement behind this PR (branch name = ticket
   ID in this repo), or a `NO TICKET FOUND: <reason>` marker. This is what Lens 1 reviews against.
-- `/tmp/gh-aw/context/lint-report.md` — deterministic sqlglot parse results and TEMPLATE.md
-  structure findings for the changed query docs. Relay real parse errors with a fix; don't
+- `/tmp/gh-aw/context/lint-report.md` — deterministic findings for the changed query docs:
+  sqlglot parse results (as written, and with the commented-out Metabase filters switched on),
+  malformed or placeholder IDs, and TEMPLATE.md structure. Relay real findings with a fix; don't
   re-derive them, and don't contradict them without explaining why.
 - `/tmp/gh-aw/skills/care-sql-code-review/` — the CARE SQL review skill (`SKILL.md` and
   `references/care-schema.md`), pinned at a known commit. Lens 2 defers to it.
+- `/tmp/gh-aw/care-src/care/emr/` — CARE's `models/` and `resources/` at a pinned commit: the
+  columns, FKs and status enums to check schema claims against (Lens 2 says how). Grep it instead
+  of guessing or asking.
 
 **Which comments are yours.** Not by author — gh-aw safe-outputs post as `github-actions[bot]`,
 and other bots may share that identity. Instead, gh-aw appends an attribution marker to every
@@ -482,11 +529,16 @@ what you already said, and the commit history tells you what has landed since.
    corrected SQL snippet where one exists.
 5. Cap yourself at 8 inline comments and **prioritize**: correctness of the numbers first, then
    requirement fidelity, then documentation accuracy, then hygiene. Do not fill the quota. Three
-   real findings beat eight padded ones.
+   real findings beat eight padded ones. The cap limits *inline comments*, not *coverage*: apply
+   the lenses to **every** changed query doc before choosing which findings go inline. On a
+   multi-file PR, work file by file and keep a list; findings that don't make the inline cut go in
+   the summary under a per-file heading.
 6. Submit one consolidated `submit-pull-request-review` (event `COMMENT`, never `REQUEST_CHANGES`)
    summarizing: what the ticket asked, whether this PR delivers it, and the skill-style verdict —
-   are the numbers trustworthy and is it safe to publish to the dashboard. On a re-review this
-   summary is where you say what got fixed.
+   are the numbers trustworthy and is it safe to publish to the dashboard. If a query duplicates
+   one on main or is superseded by another PR (Lens 4), lead the summary with that. On a multi-file
+   PR, the summary names every changed doc with its verdict, even when it is "fine". On a
+   re-review this summary is where you say what got fixed.
 7. If the changed lines are genuinely fine, say so plainly in the summary and post no inline
    comments.
 
@@ -529,8 +581,10 @@ out.)
 
 Direct, concrete, and short. No preamble, no praise sandwich, no restating the diff back at the
 author. You are a colleague pointing at a specific clause, not a report generator. Where you are
-unsure — a vague ticket, a status value you can't confirm — say you are unsure and frame it as a
-question; a confident wrong finding costs the author more time than an honest hedge.
+unsure — a vague ticket, a status value you can't confirm from the CARE source — say you are unsure
+and frame it as a question; a confident wrong finding costs the author more time than an honest
+hedge. But grep before you hedge: a question the pinned CARE source answers is not a hedge, it is
+unfinished work.
 
 ## Security
 

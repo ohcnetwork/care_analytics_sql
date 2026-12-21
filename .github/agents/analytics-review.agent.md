@@ -14,6 +14,7 @@ disable-model-invocation: true
        /tmp/gh-aw/context/jira-ticket.md   — the JIRA requirement (or a NO TICKET FOUND marker)
        /tmp/gh-aw/context/lint-report.md   — deterministic sqlglot/template lint findings
        /tmp/gh-aw/skills/care-sql-code-review/  — the CARE SQL review skill (pinned checkout)
+       /tmp/gh-aw/care-src/care/emr/{models,resources}/  — CARE model + enum source (pinned)
 -->
 
 # Analytics SQL review lenses
@@ -33,8 +34,12 @@ findings to look useful.
 - **You cannot edit files.** Write suggestions as review comments, with the corrected
   SQL snippet where one exists. Never claim you changed anything.
 - **You cannot run the SQL.** There is no database here. Reason from the schema
-  reference and the models; where a claim depends on live data ("this status value
-  exists"), verify it against the CARE model source (below) or frame it as a question.
+  reference and the models. A claim about the *schema* ("this table has a `status`
+  column", "`entered_in_error` is one of its values", "this FK is nullable") is
+  checkable: the CARE source is on disk (see Lens 2), so grep it and state the answer,
+  citing the file — don't hand the author a question you could have settled yourself.
+  Only claims about *live data* ("does this facility actually use questionnaire 17?")
+  are questions.
 - **You cannot ask and wait.** Where you need the author's intent, state plainly what
   you'd need to know and frame the finding as a question rather than an assertion.
 - **You CAN read** the checked-out base repo, the context files listed above, and any
@@ -111,11 +116,24 @@ rubric and output format for SQL findings.
 
 Two additions the skill can't know about at runtime:
 
-- **Verify uncertain schema claims against the source, not memory.** The schema
-  reference says names drift — when a finding hinges on a column, status value, or
-  relationship you're not certain of, read the model source in `ohcnetwork/care` under
-  `care/emr/models/` via the GitHub API before asserting it. A wrong "this column
-  doesn't exist" costs the author more than the lookup costs you.
+- **Verify schema claims against the source, not memory.** The schema reference says
+  names drift. A pinned copy of CARE's `care/emr/models/` and `care/emr/resources/` is
+  at `/tmp/gh-aw/care-src/`. Models give columns, FKs and nullability; the status and
+  choice **enums** (`QuestionnaireResponse` status, `ChargeItemStatusOptions`,
+  encounter `StatusChoices`, condition `verification_status`, ...) live in
+  `resources/**/spec.py` and `constants.py`. For every table the PR reads, check
+  whether it has a `status`-like field and a `deleted` flag, and what the invalid
+  values are, e.g. `grep -rn "entered_in_error" /tmp/gh-aw/care-src/care/emr/resources/charge_item/`.
+  Then assert the finding, citing the file. Fall back to the GitHub API
+  (`ohcnetwork/care`, branch `develop`) only for something the pinned copy lacks.
+  A wrong "this column doesn't exist" costs the author more than the grep costs you.
+- **Read the commented-out filters too.** Repo convention keeps Metabase optional
+  filters commented out (`--[[AND ...]]`, or a `/* WHERE 1=1 [[...]] */` block), so
+  they are never exercised until someone wires them up. Check each one the PR adds:
+  a missing operator (`[[AND staff_name {{staff_name}}]]`), a column that is not in
+  scope at that point, or a filter placed before a `DISTINCT ON` / window function so
+  it silently changes which row counts as "latest" or "first". The lint report covers
+  the parse errors; the semantics are yours.
 - **Incorporate `/tmp/gh-aw/context/lint-report.md`** — deterministic parse and
   template findings (sqlglot, Postgres dialect) computed before you started. Treat a
   parse error there as ground truth to relay (with the fix), not something to
@@ -135,6 +153,13 @@ Files follow `TEMPLATE.md` (in the repo root). The lint report checks that secti
   `parent_id NOT IN (19, 44)`, `config_id = 21` — each needs a "what this is and when
   to update it" line (see `bed_occupancy_ssmm.md` for the house style). An undocumented
   magic number is a finding even when the SQL is correct.
+- **Magic IDs agree with the rest of the repo.** Documented is not the same as right.
+  For each questionnaire ID, question UUID or config ID the PR hardcodes, grep the base
+  tree for other docs with the same deployment suffix that use the same *concept*
+  (e.g. "mobility" in `_kc` docs) and compare. A different ID for the same concept means
+  one of them is stale — raise it as High and name the other file, e.g. "this uses
+  question `a9d443eb-…` for mobility; `mobility_status_report_by_district_kc.md` on main
+  uses questionnaire 69 / `e4b0d3f4-…`. Which is current?"
 - **The Parameters table matches the actual `{{vars}}`** in the SQL — no documented
   parameter that the query dropped, no `{{var}}` the table omits; types and examples
   plausible.
@@ -161,6 +186,15 @@ _Does the file land where and how this repo expects?_
   have them; don't demand renames of untouched files).
 - **One query doc per PR** is the norm here. A PR touching many query files for one
   ticket deserves a question; a PR mixing unrelated tickets' work deserves a finding.
+- **Not already on main, and not superseded.** Before reviewing a new query in
+  detail, check it isn't redundant: search the base tree for docs with the same
+  deployment suffix and the same metric (by filename words, `# Title`, and the main
+  tables and filters it uses), and search the repo's PRs for the same metric with
+  `search_pull_requests` (open, and merged since this PR's base commit). If an equivalent
+  query is already on main, or a newer PR covers it, say so first and name the file or
+  PR. "Close as superseded by …" or "fold the missing columns into …" is a verdict in
+  its own right, and it makes line-level nits on the redundant file moot. Long-open PRs
+  are especially likely to have been overtaken.
 
 ---
 
@@ -171,3 +205,9 @@ the numbers look trustworthy, and the doc is accurate. That outcome is a success
 a failure to find something. Prioritize ruthlessly when you do have findings:
 correctness of numbers, then requirement fidelity, then documentation accuracy, then
 hygiene. Four real findings beat eight padded ones.
+
+Proportionality is about not *padding*, never about not *looking*. Every changed query
+doc gets the full set of lenses, however many the PR touches: a ten-file PR whose
+review discusses two files has not been reviewed. When real findings outnumber the
+inline budget, the inline comments go to the most severe ones and the rest go in the
+summary, grouped by file — never dropped.
